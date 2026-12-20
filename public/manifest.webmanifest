@@ -1,0 +1,18 @@
+{
+  "name": "Remind Me",
+  "short_name": "Remind Me",
+  "description": "安静、可靠的本地优先词汇与句法学习工具",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f3efe6",
+  "theme_color": "#f3efe6",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

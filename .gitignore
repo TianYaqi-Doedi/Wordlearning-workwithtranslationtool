@@ -1,0 +1,18 @@
+node_modules
+dist
+.DS_Store
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+
+# Private study material and generated screenshots are never published.
+*.csv
+screenshots/
+*.backup.json
+remind-me-backup-*.json
+
+# Local environment and secrets.
+.env
+.env.*
+!.env.example
+*.local
