@@ -96,10 +96,11 @@ export interface FsrsSnapshot {
 export interface LearningCard {
   id: string;
   entryId: string;
-  cardType: "recall" | "comprehension";
+  cardType: CardType;
   active: boolean;
   suspended: boolean;
   leech: boolean;
+  needsRetest?: boolean;
   dueAt: string;
   fsrsState: number;
   scheduleStatus: string;
@@ -107,6 +108,14 @@ export interface LearningCard {
   createdAt: string;
   updatedAt: string;
 }
+
+export type CardType =
+  | "recall"
+  | "comprehension"
+  | "spelling_audio"
+  | "spelling_meaning";
+
+export type SpellingPromptMode = "audio" | "meaning";
 
 export interface ReviewLog {
   id: string;
@@ -119,7 +128,21 @@ export interface ReviewLog {
   scheduledDays: number;
   prevState: number;
   newState: number;
+  cardType?: CardType;
   source: "local" | "sync";
+}
+
+export interface SpellingAttempt {
+  id: string;
+  cardId: string;
+  entryId: string;
+  promptMode: SpellingPromptMode;
+  attemptType: "initial" | "retest" | "correction";
+  userInput: string;
+  correctAnswer: string;
+  correct: boolean;
+  elapsedMs: number;
+  attemptedAt: string;
 }
 
 export interface ImportSummary {
@@ -150,6 +173,8 @@ export interface AppSettings {
   id: "app";
   dailyNewLimit: number;
   dailyReviewLimit: number;
+  spellingNewLimit: number;
+  spellingReviewLimit: number;
   desiredRetention: number;
   autoEnrich: boolean;
   dictionaryEnabled: boolean;
@@ -216,6 +241,7 @@ export interface BackupPayload {
   entries: Entry[];
   cards: LearningCard[];
   reviewLogs: ReviewLog[];
+  spellingAttempts: SpellingAttempt[];
   imports: ImportRecord[];
   settings: AppSettings[];
 }

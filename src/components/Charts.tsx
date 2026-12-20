@@ -7,16 +7,18 @@ interface DayDatum {
   label: string;
   review: number;
   fresh: number;
+  spelling: number;
   planned: number;
   total: number;
 }
 
 function buildDays(logs: ReviewLog[], days: number, now: Date, plannedToday = 0): DayDatum[] {
-  const byDay = new Map<string, { review: number; fresh: number }>();
+  const byDay = new Map<string, { review: number; fresh: number; spelling: number }>();
   for (const log of logs) {
     const key = dayKey(log.reviewedAt);
-    const value = byDay.get(key) ?? { review: 0, fresh: 0 };
-    if (log.prevState === 0) value.fresh += 1;
+    const value = byDay.get(key) ?? { review: 0, fresh: 0, spelling: 0 };
+    if (log.cardType?.startsWith("spelling_")) value.spelling += 1;
+    else if (log.prevState === 0) value.fresh += 1;
     else value.review += 1;
     byDay.set(key, value);
   }
@@ -24,7 +26,7 @@ function buildDays(logs: ReviewLog[], days: number, now: Date, plannedToday = 0)
   return Array.from({ length: days }, (_, index) => {
     const date = addDays(today, index - days + 1);
     const key = dayKey(date);
-    const value = byDay.get(key) ?? { review: 0, fresh: 0 };
+    const value = byDay.get(key) ?? { review: 0, fresh: 0, spelling: 0 };
     const isToday = index === days - 1;
     const label =
       days <= 7
@@ -40,8 +42,9 @@ function buildDays(logs: ReviewLog[], days: number, now: Date, plannedToday = 0)
       label,
       review: value.review,
       fresh: value.fresh,
+      spelling: value.spelling,
       planned: isToday ? plannedToday : 0,
-      total: value.review + value.fresh + (isToday ? plannedToday : 0)
+      total: value.review + value.fresh + value.spelling + (isToday ? plannedToday : 0)
     };
   });
 }
@@ -79,7 +82,7 @@ export function VolumeChart({
           <div className="volume-bars">
             {data.map((item, index) => {
               const height = (value: number) => ceiling ? `${(value / ceiling) * 100}%` : "0%";
-              const tip = `${item.date.getMonth() + 1}月${item.date.getDate()}日 · 新学 ${item.fresh} · 复习 ${item.review}${
+              const tip = `${item.date.getMonth() + 1}月${item.date.getDate()}日 · 新学 ${item.fresh} · 复习 ${item.review} · 拼写 ${item.spelling}${
                 item.planned ? ` · 今日待学 ${item.planned}` : ""
               }`;
               return (
@@ -101,6 +104,12 @@ export function VolumeChart({
                       <i
                         className="volume-fresh"
                         style={{ height: height(item.fresh) }}
+                      />
+                    )}
+                    {item.spelling > 0 && (
+                      <i
+                        className="volume-spelling"
+                        style={{ height: height(item.spelling) }}
                       />
                     )}
                     {item.review > 0 && (

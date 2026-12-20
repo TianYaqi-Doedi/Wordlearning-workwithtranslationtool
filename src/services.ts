@@ -21,6 +21,7 @@ import {
 } from "./lib/text";
 import type {
   AppSettings,
+  CardType,
   ContentOrigin,
   Entry,
   EntryDraft,
@@ -33,7 +34,9 @@ import type {
   LearningCard,
   Meaning,
   ReviewLog,
-  SentenceDetails
+  SentenceDetails,
+  SpellingAttempt,
+  SpellingPromptMode
 } from "./types";
 
 function emptySummary(): ImportSummary {
@@ -220,12 +223,78 @@ async function recordRevision(entry: Entry, reason: string): Promise<void> {
 }
 
 async function createCardForEntry(entry: Entry, now: Date): Promise<void> {
-  if (entry.state === "pending" || entry.state === "ignored" || entry.state === "suspended") return;
-  const existing = await db.cards.where("entryId").equals(entry.id).first();
-  if (existing) return;
-  const card = newLearningCard(entry.id, now);
-  card.cardType = entry.kind === "sentence" ? "comprehension" : "recall";
-  await db.cards.add(card);
+  if (entry.state === "pending" || entry.state === "ignored") return;
+  const existing = await db.cards.where("entryId").equals(entry.id).toArray();
+  const baseType: CardType = entry.kind === "sentence" ? "comprehension" : "recall";
+  const base = existing.find((card) => card.cardType === "recall" || card.cardType === "comprehension");
+  if (base) {
+    if (base.cardType !== baseType) {
+      await db.cards.put({
+        ...base,
+        cardType: baseType,
+        updatedAt: now.toISOString()
+      });
+    }
+  } else if (entry.state !== "suspended") {
+    await db.cards.add(newLearningCard(entry.id, now, baseType));
+  }
+
+  const spellingCards = existing.filter((card) => card.cardType.startsWith("spelling_"));
+  if (entry.kind !== "word" || entry.state === "suspended") {
+    if (entry.kind !== "word") {
+      await Promise.all(
+        spellingCards
+          .filter((card) => card.active)
+          .map((card) =>
+            db.cards.put({ ...card, active: false, updatedAt: now.toISOString() })
+          )
+      );
+    }
+    return;
+  }
+
+  const requiredTypes: CardType[] = ["spelling_audio", "spelling_meaning"];
+  for (const cardType of requiredTypes) {
+    const found = spellingCards.find((card) => card.cardType === cardType);
+    if (found) {
+      if (!found.active || found.suspended) {
+        await db.cards.put({
+          ...found,
+          active: true,
+          suspended: false,
+          updatedAt: now.toISOString()
+        });
+      }
+    } else {
+      await db.cards.add(newLearningCard(entry.id, now, cardType));
+    }
+  }
+}
+
+let ensureSpellingPromise: Promise<number> | null = null;
+
+async function runEnsureSpellingCards(): Promise<number> {
+  const entries = await db.entries
+    .where("kind")
+    .equals("word")
+    .and((entry) => !["pending", "ignored"].includes(entry.state))
+    .toArray();
+  let created = 0;
+  const before = await db.cards.count();
+  for (const entry of entries) {
+    await createCardForEntry(entry, new Date());
+  }
+  created = (await db.cards.count()) - before;
+  return created;
+}
+
+export function ensureSpellingCardsForLibrary(): Promise<number> {
+  if (!ensureSpellingPromise) {
+    ensureSpellingPromise = runEnsureSpellingCards().finally(() => {
+      ensureSpellingPromise = null;
+    });
+  }
+  return ensureSpellingPromise;
 }
 
 function shouldAutoEnrich(reasons: string[]): boolean {
@@ -617,15 +686,19 @@ export async function saveEntryDraft(entryId: string, kind: EntryKind, draft: En
     reason: "手动编辑",
     snapshot: structuredClone(next)
   });
+  await createCardForEntry(next, new Date());
   return next;
 }
 
 export async function deleteEntry(entryId: string): Promise<void> {
   const cardIds = (await db.cards.where("entryId").equals(entryId).toArray()).map((card) => card.id);
-  await db.transaction("rw", db.entries, db.cards, db.reviewLogs, db.revisions, async () => {
+  await db.transaction("rw", db.entries, db.cards, db.reviewLogs, db.spellingAttempts, db.revisions, async () => {
     await db.entries.delete(entryId);
     await db.cards.where("entryId").equals(entryId).delete();
-    if (cardIds.length) await db.reviewLogs.where("cardId").anyOf(cardIds).delete();
+    if (cardIds.length) {
+      await db.reviewLogs.where("cardId").anyOf(cardIds).delete();
+      await db.spellingAttempts.where("cardId").anyOf(cardIds).delete();
+    }
     await db.revisions.where("entryId").equals(entryId).delete();
   });
 }
@@ -648,7 +721,10 @@ export async function toggleEntrySuspended(entryId: string): Promise<Entry> {
     cards.map((card) => ({
       ...card,
       suspended: shouldSuspend,
-      active: !shouldSuspend,
+      active:
+        !shouldSuspend &&
+        (isBaseCard(card) ||
+          (existing.kind === "word" && card.cardType.startsWith("spelling_"))),
       updatedAt: now
     }))
   );
@@ -696,6 +772,7 @@ export async function reviewCard(
     scheduledDays: reviewed.fsrs.scheduledDays,
     prevState: reviewed.previousState,
     newState: reviewed.fsrs.state,
+    cardType: card.cardType,
     source: "local"
   };
   await db.transaction("rw", db.cards, db.entries, db.reviewLogs, async () => {
@@ -706,14 +783,61 @@ export async function reviewCard(
   return { card: nextCard, entry: nextEntry, nextDueAt: nextCard.dueAt };
 }
 
+export async function setCardNeedsRetest(
+  cardId: string,
+  needsRetest: boolean
+): Promise<LearningCard> {
+  const card = await db.cards.get(cardId);
+  if (!card) throw new Error("拼写卡不存在。");
+  const next: LearningCard = {
+    ...card,
+    needsRetest,
+    updatedAt: new Date().toISOString()
+  };
+  await db.cards.put(next);
+  return next;
+}
+
+export async function recordSpellingAttempt(input: {
+  cardId: string;
+  entryId: string;
+  promptMode: SpellingPromptMode;
+  attemptType: SpellingAttempt["attemptType"];
+  userInput: string;
+  correctAnswer: string;
+  correct: boolean;
+  elapsedMs: number;
+}): Promise<SpellingAttempt> {
+  const attempt: SpellingAttempt = {
+    id: createId("spell"),
+    ...input,
+    elapsedMs: Math.max(0, Math.round(input.elapsedMs)),
+    attemptedAt: new Date().toISOString()
+  };
+  await db.spellingAttempts.add(attempt);
+  return attempt;
+}
+
+function isBaseCard(card: LearningCard): boolean {
+  return card.cardType === "recall" || card.cardType === "comprehension";
+}
+
+function spellingCardType(mode: SpellingPromptMode): CardType {
+  return mode === "audio" ? "spelling_audio" : "spelling_meaning";
+}
+
 export async function getStudyQueue(now = new Date()): Promise<LearningCard[]> {
   const settings = await getSettings();
-  const cards = (await db.cards.toArray()).filter((card) => card.active && !card.suspended);
+  const cards = (await db.cards.toArray()).filter(
+    (card) => card.active && !card.suspended && isBaseCard(card)
+  );
   const todayStart = startOfDay(now).toISOString();
   const todayEnd = endOfDay(now).toISOString();
   const todayLogs = await db.reviewLogs.where("reviewedAt").between(todayStart, todayEnd, true, true).toArray();
-  const newIntroduced = todayLogs.filter((log) => log.prevState === 0).length;
-  const reviewsDone = todayLogs.filter((log) => log.prevState !== 0).length;
+  const cardIds = new Set(cards.map((card) => card.id));
+  const moduleLogs = todayLogs.filter((log) => cardIds.has(log.cardId));
+  const newIntroduced = moduleLogs.filter((log) => log.prevState === 0).length;
+  const reviewsDone = moduleLogs.filter((log) => log.prevState !== 0).length;
   const newRemaining = Math.max(0, settings.dailyNewLimit - newIntroduced);
   const reviewRemaining = Math.max(0, settings.dailyReviewLimit - reviewsDone);
   const dueReviews = cards
@@ -725,6 +849,54 @@ export async function getStudyQueue(now = new Date()): Promise<LearningCard[]> {
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
     .slice(0, newRemaining);
   return [...dueReviews, ...newCards];
+}
+
+export async function getSpellingQueue(
+  mode: SpellingPromptMode,
+  now = new Date()
+): Promise<LearningCard[]> {
+  const settings = await getSettings();
+  const cardType = spellingCardType(mode);
+  const cards = (await db.cards.toArray()).filter(
+    (card) => card.active && !card.suspended && card.cardType === cardType
+  );
+  const todayStart = startOfDay(now).toISOString();
+  const todayEnd = endOfDay(now).toISOString();
+  const todayLogs = await db.reviewLogs
+    .where("reviewedAt")
+    .between(todayStart, todayEnd, true, true)
+    .toArray();
+  const cardIds = new Set(cards.map((card) => card.id));
+  const moduleLogs = todayLogs.filter((log) => cardIds.has(log.cardId));
+  const newIntroduced = moduleLogs.filter((log) => log.prevState === 0).length;
+  const reviewsDone = moduleLogs.filter((log) => log.prevState !== 0).length;
+  const newRemaining = Math.max(0, settings.spellingNewLimit - newIntroduced);
+  const reviewRemaining = Math.max(0, settings.spellingReviewLimit - reviewsDone);
+  const retests = cards
+    .filter((card) => card.needsRetest)
+    .sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+  const retestIds = new Set(retests.map((card) => card.id));
+  const dueReviews = cards
+    .filter(
+      (card) =>
+        !retestIds.has(card.id) &&
+        card.scheduleStatus !== "new" &&
+        new Date(card.dueAt).getTime() <= now.getTime()
+    )
+    .sort((a, b) => a.dueAt.localeCompare(b.dueAt))
+    .slice(0, reviewRemaining);
+  const newCardsById = new Map(
+    (await db.entries.toArray()).map((entry) => [entry.id, entry.normalized])
+  );
+  const newCards = cards
+    .filter((card) => !retestIds.has(card.id) && card.scheduleStatus === "new")
+    .sort(
+      (a, b) =>
+        a.createdAt.localeCompare(b.createdAt) ||
+        (newCardsById.get(a.entryId) ?? "").localeCompare(newCardsById.get(b.entryId) ?? "")
+    )
+    .slice(0, newRemaining);
+  return [...retests, ...dueReviews, ...newCards];
 }
 
 export async function getPreviewIntervals(card: LearningCard): Promise<Record<1 | 2 | 3 | 4, string>> {
@@ -748,6 +920,43 @@ export interface DashboardData {
     dueReviews: number;
     newRemaining: number;
     totalToday: number;
+    spellingAudio: ModuleCounts;
+    spellingMeaning: ModuleCounts;
+    allRemaining: number;
+  };
+}
+
+export interface ModuleCounts {
+  dueReviews: number;
+  newRemaining: number;
+  total: number;
+}
+
+function moduleCounts(
+  moduleCards: LearningCard[],
+  todayLogs: ReviewLog[],
+  newLimit: number,
+  reviewLimit: number,
+  now: Date
+): ModuleCounts {
+  const ids = new Set(moduleCards.map((card) => card.id));
+  const logs = todayLogs.filter((log) => ids.has(log.cardId));
+  const introduced = logs.filter((log) => log.prevState === 0).length;
+  const reviewed = logs.filter((log) => log.prevState !== 0).length;
+  const dueReviews = moduleCards.filter(
+    (card) =>
+      Boolean(card.needsRetest) ||
+      (card.scheduleStatus !== "new" && new Date(card.dueAt).getTime() <= now.getTime())
+  ).length;
+  const newRemaining = Math.min(
+    Math.max(0, newLimit - introduced),
+    moduleCards.filter((card) => !card.needsRetest && card.scheduleStatus === "new").length
+  );
+  return {
+    dueReviews: Math.min(dueReviews, Math.max(0, reviewLimit - reviewed)),
+    newRemaining,
+    total:
+      Math.min(dueReviews, Math.max(0, reviewLimit - reviewed)) + newRemaining
   };
 }
 
@@ -770,14 +979,30 @@ export async function getDashboardData(now = new Date()): Promise<DashboardData>
   const todayLogs = logs.filter(
     (log) => log.reviewedAt >= todayStart && log.reviewedAt <= todayEnd
   );
-  const introducedToday = todayLogs.filter((log) => log.prevState === 0).length;
-  const reviewsDone = todayLogs.filter((log) => log.prevState !== 0).length;
-  const dueReviews = activeCards.filter(
-    (card) => card.scheduleStatus !== "new" && new Date(card.dueAt).getTime() <= now.getTime()
-  ).length;
-  const remainingNew = Math.max(0, settings.dailyNewLimit - introducedToday);
-  const availableNew = activeCards.filter((card) => card.scheduleStatus === "new").length;
-  const newRemaining = Math.min(remainingNew, availableNew);
+  const baseCards = activeCards.filter(isBaseCard);
+  const audioCards = activeCards.filter((card) => card.cardType === "spelling_audio");
+  const meaningCards = activeCards.filter((card) => card.cardType === "spelling_meaning");
+  const baseCounts = moduleCounts(
+    baseCards,
+    todayLogs,
+    settings.dailyNewLimit,
+    settings.dailyReviewLimit,
+    now
+  );
+  const spellingAudio = moduleCounts(
+    audioCards,
+    todayLogs,
+    settings.spellingNewLimit,
+    settings.spellingReviewLimit,
+    now
+  );
+  const spellingMeaning = moduleCounts(
+    meaningCards,
+    todayLogs,
+    settings.spellingNewLimit,
+    settings.spellingReviewLimit,
+    now
+  );
   return {
     entries,
     cards,
@@ -791,18 +1016,22 @@ export async function getDashboardData(now = new Date()): Promise<DashboardData>
       sentences: activeEntries.filter((entry) => entry.kind === "sentence").length,
       pending: entries.filter((entry) => entry.state === "pending").length,
       ignored: entries.filter((entry) => entry.state === "ignored").length,
-      dueReviews,
-      newRemaining,
-      totalToday: dueReviews + newRemaining
+      dueReviews: baseCounts.dueReviews,
+      newRemaining: baseCounts.newRemaining,
+      totalToday: baseCounts.total,
+      spellingAudio,
+      spellingMeaning,
+      allRemaining: baseCounts.total + spellingAudio.total + spellingMeaning.total
     }
   };
 }
 
 export async function exportBackup(): Promise<void> {
-  const [entries, cards, reviewLogs, imports, settings] = await Promise.all([
+  const [entries, cards, reviewLogs, spellingAttempts, imports, settings] = await Promise.all([
     db.entries.toArray(),
     db.cards.toArray(),
     db.reviewLogs.toArray(),
+    db.spellingAttempts.toArray(),
     db.imports.toArray(),
     db.settings.toArray()
   ]);
@@ -813,6 +1042,7 @@ export async function exportBackup(): Promise<void> {
     entries,
     cards,
     reviewLogs,
+    spellingAttempts,
     imports,
     settings
   };
@@ -832,6 +1062,7 @@ export async function importBackup(file: File, mode: "merge" | "replace" = "repl
     entries?: Entry[];
     cards?: LearningCard[];
     reviewLogs?: ReviewLog[];
+    spellingAttempts?: SpellingAttempt[];
     imports?: ImportRecord[];
     settings?: AppSettings[];
   };
@@ -840,13 +1071,14 @@ export async function importBackup(file: File, mode: "merge" | "replace" = "repl
   }
   await db.transaction(
     "rw",
-    [db.entries, db.cards, db.reviewLogs, db.imports, db.settings, db.revisions],
+    [db.entries, db.cards, db.reviewLogs, db.spellingAttempts, db.imports, db.settings, db.revisions],
     async () => {
       if (mode === "replace") {
         await Promise.all([
           db.entries.clear(),
           db.cards.clear(),
           db.reviewLogs.clear(),
+          db.spellingAttempts.clear(),
           db.imports.clear(),
           db.settings.clear(),
           db.revisions.clear()
@@ -855,6 +1087,7 @@ export async function importBackup(file: File, mode: "merge" | "replace" = "repl
       await db.entries.bulkPut(payload.entries ?? []);
       await db.cards.bulkPut(payload.cards ?? []);
       await db.reviewLogs.bulkPut(payload.reviewLogs ?? []);
+      await db.spellingAttempts.bulkPut(payload.spellingAttempts ?? []);
       await db.imports.bulkPut(payload.imports ?? []);
       if (payload.settings?.length) await db.settings.bulkPut(payload.settings);
     }
@@ -864,12 +1097,13 @@ export async function importBackup(file: File, mode: "merge" | "replace" = "repl
 export async function clearAllData(): Promise<void> {
   await db.transaction(
     "rw",
-    [db.entries, db.cards, db.reviewLogs, db.imports, db.settings, db.revisions],
+    [db.entries, db.cards, db.reviewLogs, db.spellingAttempts, db.imports, db.settings, db.revisions],
     async () => {
       await Promise.all([
         db.entries.clear(),
         db.cards.clear(),
         db.reviewLogs.clear(),
+        db.spellingAttempts.clear(),
         db.imports.clear(),
         db.settings.clear(),
         db.revisions.clear()

@@ -34,6 +34,8 @@ export function SettingsPage() {
       const saved = await saveSettings({
         dailyNewLimit: Math.max(0, Math.round(form.dailyNewLimit)),
         dailyReviewLimit: Math.max(1, Math.round(form.dailyReviewLimit)),
+        spellingNewLimit: Math.max(0, Math.round(form.spellingNewLimit)),
+        spellingReviewLimit: Math.max(1, Math.round(form.spellingReviewLimit)),
         desiredRetention: Math.min(0.98, Math.max(0.7, form.desiredRetention)),
         autoEnrich: form.autoEnrich,
         dictionaryEnabled: form.dictionaryEnabled,
@@ -182,6 +184,41 @@ export function SettingsPage() {
               </div>
               <small>越高越不容易忘，复习也越频繁</small>
             </label>
+          </div>
+        </section>
+
+        <section className="paper-panel settings-card">
+          <div className="settings-card-head">
+            <span className="settings-icon"><Icon name="edit" size={19} /></span>
+            <div><h2>拼写练习</h2><p>听音拼写与看义拼写各自使用同样的每日上限，但队列和 FSRS 状态完全独立。</p></div>
+          </div>
+          <div className="settings-fields two">
+            <label>
+              <span>每个模块每日新练上限</span>
+              <input
+                type="number"
+                min={0}
+                max={200}
+                value={form.spellingNewLimit}
+                onChange={(event) => update("spellingNewLimit", Number(event.target.value))}
+              />
+              <small>听音、看义分别计算，不影响闪卡新学数量</small>
+            </label>
+            <label>
+              <span>每个模块每日复习上限</span>
+              <input
+                type="number"
+                min={1}
+                max={500}
+                value={form.spellingReviewLimit}
+                onChange={(event) => update("spellingReviewLimit", Number(event.target.value))}
+              />
+              <small>包含到期拼写卡和需要隐藏重测的卡片</small>
+            </label>
+          </div>
+          <div className="license-note">
+            <Icon name="info" size={15} />
+            拼写只针对单词；首拼错误时先完成纠错，再隔 3 张卡隐藏答案独立重测。纠错本身不算通过。
           </div>
         </section>
 

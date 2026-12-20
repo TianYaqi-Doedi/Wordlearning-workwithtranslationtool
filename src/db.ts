@@ -4,7 +4,8 @@ import type {
   Entry,
   ImportRecord,
   LearningCard,
-  ReviewLog
+  ReviewLog,
+  SpellingAttempt
 } from "./types";
 
 export interface EntryRevision {
@@ -19,6 +20,7 @@ class RemindMeDatabase extends Dexie {
   entries!: Table<Entry, string>;
   cards!: Table<LearningCard, string>;
   reviewLogs!: Table<ReviewLog, string>;
+  spellingAttempts!: Table<SpellingAttempt, string>;
   imports!: Table<ImportRecord, string>;
   settings!: Table<AppSettings, string>;
   revisions!: Table<EntryRevision, number>;
@@ -33,6 +35,15 @@ class RemindMeDatabase extends Dexie {
       settings: "id",
       revisions: "++id,entryId,savedAt"
     });
+    this.version(2).stores({
+      entries: "id,&normalized,kind,state,updatedAt,createdAt",
+      cards: "id,entryId,active,dueAt,scheduleStatus",
+      reviewLogs: "id,cardId,entryId,reviewedAt",
+      spellingAttempts: "id,cardId,entryId,attemptedAt,promptMode",
+      imports: "id,importedAt",
+      settings: "id",
+      revisions: "++id,entryId,savedAt"
+    });
   }
 }
 
@@ -43,6 +54,8 @@ export function defaultSettings(): AppSettings {
     id: "app",
     dailyNewLimit: 15,
     dailyReviewLimit: 80,
+    spellingNewLimit: 10,
+    spellingReviewLimit: 40,
     desiredRetention: 0.9,
     autoEnrich: true,
     dictionaryEnabled: true,
@@ -56,7 +69,8 @@ export function defaultSettings(): AppSettings {
 }
 
 export async function getSettings(): Promise<AppSettings> {
-  return (await db.settings.get("app")) ?? defaultSettings();
+  const saved = await db.settings.get("app");
+  return saved ? { ...defaultSettings(), ...saved } : defaultSettings();
 }
 
 export async function saveSettings(patch: Partial<Omit<AppSettings, "id">>): Promise<AppSettings> {

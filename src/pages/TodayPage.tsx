@@ -1,5 +1,5 @@
 import { useLiveQuery } from "dexie-react-hooks";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { VolumeChart } from "../components/Charts";
 import { Icon } from "../components/Icon";
 import { addDays, dayKey, formatDate, startOfDay } from "../lib/id";
@@ -27,6 +27,7 @@ function kindLabel(kind: string): string {
 
 export function TodayPage({ onNavigate }: { onNavigate: (page: string) => void }) {
   const data = useLiveQuery(() => getDashboardData(), []);
+  const [mode, setMode] = useState<"flash" | "audio" | "meaning">("flash");
 
   const derived = useMemo(() => {
     if (!data) return null;
@@ -34,7 +35,11 @@ export function TodayPage({ onNavigate }: { onNavigate: (page: string) => void }
     const start = addDays(startOfDay(now), -6).getTime();
     const recentLogs = logs.filter((log) => new Date(log.reviewedAt).getTime() >= start);
     const last30Start = addDays(startOfDay(now), -29).getTime();
-    const last30 = logs.filter((log) => new Date(log.reviewedAt).getTime() >= last30Start);
+    const last30 = logs.filter(
+      (log) =>
+        new Date(log.reviewedAt).getTime() >= last30Start &&
+        !log.cardType?.startsWith("spelling_")
+    );
     const retention = last30.length
       ? Math.round((last30.filter((log) => log.rating >= 3).length / last30.length) * 100)
       : 0;
@@ -62,6 +67,61 @@ export function TodayPage({ onNavigate }: { onNavigate: (page: string) => void }
   const todayCompleted = logs.filter((log) => dayKey(log.reviewedAt) === dayKey(now)).length;
   const weekDays = Array.from({ length: 7 }, (_, index) => addDays(startOfDay(now), index - 6));
   const activeDays = new Set(logs.map((log) => dayKey(log.reviewedAt)));
+  const modes = [
+    {
+      id: "flash" as const,
+      label: "闪卡复习",
+      shortLabel: "闪卡",
+      count: counts.totalToday,
+      newCount: counts.newRemaining,
+      reviewCount: counts.dueReviews,
+      kicker: "FLASHCARDS",
+      unit: "张卡片",
+      title: "把今天的卡片，一张一张慢慢学完。",
+      description: "看英文先回忆，再揭晓词义。每张卡都按你的评分安排下一次复习。",
+      button: "开始闪卡复习",
+      metaNew: "新学",
+      metaReview: "复习",
+      target: "study",
+      noDue: "当前没有到期的闪卡。可以切换到拼写模块，或者去词库补充内容。"
+    },
+    {
+      id: "audio" as const,
+      label: "听音拼写",
+      shortLabel: "听音",
+      count: counts.spellingAudio.total,
+      newCount: counts.spellingAudio.newRemaining,
+      reviewCount: counts.spellingAudio.dueReviews,
+      kicker: "LISTEN & SPELL",
+      unit: "个单词",
+      title: "听发音，把单词完整拼出来。",
+      description: "输入后逐字批改；拼错先纠错，再隐藏答案独立重测。一次拼对才通过。",
+      button: "开始听音拼写",
+      metaNew: "新练",
+      metaReview: "待复习",
+      target: "spelling:audio",
+      noDue: "此刻没有到期的听音拼写。可以练习看义拼写，或稍后再来。"
+    },
+    {
+      id: "meaning" as const,
+      label: "看义拼写",
+      shortLabel: "看义",
+      count: counts.spellingMeaning.total,
+      newCount: counts.spellingMeaning.newRemaining,
+      reviewCount: counts.spellingMeaning.dueReviews,
+      kicker: "MEANING & SPELL",
+      unit: "个单词",
+      title: "看词性和释义，把英文拼回来。",
+      description: "不显示长度和首字母；拼错先纠错，再隐藏答案重测一次才通过。",
+      button: "开始看义拼写",
+      metaNew: "新练",
+      metaReview: "待复习",
+      target: "spelling:meaning",
+      noDue: "此刻没有到期的看义拼写。可以练习听音拼写，或稍后再来。"
+    }
+  ];
+  const selectedMode = modes.find((item) => item.id === mode) ?? modes[0];
+  const selectedHasDue = selectedMode.count > 0;
 
   return (
     <div className="page today-page">
@@ -121,26 +181,51 @@ export function TodayPage({ onNavigate }: { onNavigate: (page: string) => void }
             <div className="left-stack">
               <section className="focus-card paper-panel">
                 <div className="focus-copy">
+                  <div className="focus-mode-tabs" role="tablist" aria-label="今日学习模块">
+                    {modes.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={mode === item.id}
+                        className={mode === item.id ? "is-active" : ""}
+                        onClick={() => setMode(item.id)}
+                      >
+                        <span>{item.label}</span>
+                        <b>{item.count}</b>
+                      </button>
+                    ))}
+                  </div>
                   <span className="soft-label">
                     <Icon name="today" size={14} />
-                    {counts.totalToday > 0 ? "今日计划" : todayCompleted > 0 ? "今日已完成" : "今日安排"}
+                    {selectedHasDue ? "今日计划" : todayCompleted > 0 ? "今日已完成" : "今日安排"}
                   </span>
                   <h2 className="focus-title">
-                    {counts.totalToday > 0
-                      ? <>把今天的卡片，<br />一张一张慢慢学完。</>
+                    {selectedHasDue
+                      ? selectedMode.title
                       : todayCompleted > 0
-                        ? <>今天的学习已经收好。<br />明天再见。</>
-                        : <>今天没有到期内容。<br />可以去词库看看。</>}
+                        ? "这个模块今天已经完成。"
+                        : "这个模块没有到期内容。"}
                   </h2>
                   <p className="focus-desc">
-                    {counts.totalToday > 0
-                      ? `预计约 ${Math.max(3, Math.round(counts.totalToday * 0.42))} 分钟。先回忆，再揭晓；每张卡都会按你的评分安排下一次复习。`
-                      : "内容更新不会打扰已经完成的节奏。你仍然可以补充注释、处理待确认内容，或更新生词本。"}
+                    {selectedHasDue ? selectedMode.description : selectedMode.noDue}
                   </p>
                   <div className="focus-actions">
-                    {counts.totalToday > 0 ? (
-                      <button className="primary-btn" type="button" onClick={() => onNavigate("study")}>
-                        开始今日学习
+                    {selectedHasDue ? (
+                      <button className="primary-btn" type="button" onClick={() => onNavigate(selectedMode.target)}>
+                        {selectedMode.button}
+                        <Icon name="arrow" size={17} />
+                      </button>
+                    ) : counts.allRemaining > 0 ? (
+                      <button
+                        className="primary-btn"
+                        type="button"
+                        onClick={() => {
+                          const next = modes.find((item) => item.id !== selectedMode.id && item.count > 0);
+                          if (next) setMode(next.id);
+                        }}
+                      >
+                        切换到其他模块
                         <Icon name="arrow" size={17} />
                       </button>
                     ) : (
@@ -149,7 +234,7 @@ export function TodayPage({ onNavigate }: { onNavigate: (page: string) => void }
                         <Icon name="arrow" size={17} />
                       </button>
                     )}
-                    {counts.totalToday > 0 && (
+                    {selectedHasDue && (
                       <button className="text-btn" type="button" onClick={() => onNavigate("library")}>
                         查看词库
                       </button>
@@ -157,12 +242,12 @@ export function TodayPage({ onNavigate }: { onNavigate: (page: string) => void }
                   </div>
                 </div>
                 <div className="plan-figure">
-                  <span className="plan-kicker">TODAY'S CARDS</span>
-                  <strong className="plan-number">{counts.totalToday}</strong>
-                  <span className="plan-label">张卡片</span>
+                  <span className="plan-kicker">{selectedMode.kicker}</span>
+                  <strong className="plan-number">{selectedMode.count}</strong>
+                  <span className="plan-label">{selectedMode.unit}</span>
                   <div className="plan-meta">
-                    <span><i />新学 {counts.newRemaining}</span>
-                    <span><i />复习 {counts.dueReviews}</span>
+                    <span><i />{selectedMode.metaNew} {selectedMode.newCount}</span>
+                    <span><i />{selectedMode.metaReview} {selectedMode.reviewCount}</span>
                   </div>
                 </div>
               </section>
@@ -177,9 +262,10 @@ export function TodayPage({ onNavigate }: { onNavigate: (page: string) => void }
                     <span><i className="legend-dot planned" />今日待学</span>
                     <span><i className="legend-dot fresh" />新学</span>
                     <span><i className="legend-dot review" />复习</span>
+                    <span><i className="legend-dot spelling" />拼写</span>
                   </div>
                 </div>
-                <VolumeChart logs={logs} days={7} now={now} plannedToday={counts.totalToday} />
+                <VolumeChart logs={logs} days={7} now={now} plannedToday={counts.allRemaining} />
                 <div className="chart-metrics">
                   <div><span>近 7 天已完成</span><strong>{derived.last7Count}<small>张</small></strong></div>
                   <div><span>每日平均</span><strong>{derived.dailyAverage}<small>张</small></strong></div>

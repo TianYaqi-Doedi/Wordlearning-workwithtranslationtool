@@ -10,10 +10,12 @@ import { PendingPage } from "./pages/PendingPage";
 import { ImportPage } from "./pages/ImportPage";
 import { StatsPage } from "./pages/StatsPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { SpellingPage } from "./pages/SpellingPage";
+import { ensureSpellingCardsForLibrary } from "./services";
 
-type PageName = "today" | "library" | "pending" | "import" | "stats" | "settings" | "study";
+type PageName = "today" | "library" | "pending" | "import" | "stats" | "settings" | "study" | "spelling";
 
-const validPages: PageName[] = ["today", "library", "pending", "import", "stats", "settings", "study"];
+const validPages: PageName[] = ["today", "library", "pending", "import", "stats", "settings", "study", "spelling"];
 
 function parseHash(): { page: PageName; detail?: string } {
   const raw = window.location.hash.replace(/^#\/?/, "");
@@ -48,6 +50,10 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
+  useEffect(() => {
+    void ensureSpellingCardsForLibrary();
+  }, []);
+
   function navigate(target: string) {
     window.location.hash = target;
     window.scrollTo({ top: 0, behavior: "instant" });
@@ -57,6 +63,17 @@ export default function App() {
     return (
       <ToastProvider>
         <StudyPage onNavigate={navigate} />
+      </ToastProvider>
+    );
+  }
+
+  if (route.page === "spelling") {
+    return (
+      <ToastProvider>
+        <SpellingPage
+          mode={route.detail === "meaning" ? "meaning" : "audio"}
+          onNavigate={navigate}
+        />
       </ToastProvider>
     );
   }

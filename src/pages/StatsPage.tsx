@@ -10,21 +10,26 @@ import { getNextSevenDays } from "../services";
 export function StatsPage() {
   const [days, setDays] = useState<7 | 30>(7);
   const snapshot = useLiveQuery(async () => {
-    const [entries, cards, logs, settings] = await Promise.all([
+    const [entries, cards, logs, spellingAttempts, settings] = await Promise.all([
       db.entries.toArray(),
       db.cards.toArray(),
       db.reviewLogs.toArray(),
+      db.spellingAttempts.toArray(),
       getSettings()
     ]);
-    return { entries, cards, logs, settings };
+    return { entries, cards, logs, spellingAttempts, settings };
   }, []);
 
   const metrics = useMemo(() => {
     if (!snapshot) return null;
     const now = new Date();
-    const { logs, cards, entries } = snapshot;
+    const { logs, cards, entries, spellingAttempts } = snapshot;
     const last30Start = addDays(startOfDay(now), -29).getTime();
-    const recent = logs.filter((log) => new Date(log.reviewedAt).getTime() >= last30Start);
+    const recent = logs.filter(
+      (log) =>
+        new Date(log.reviewedAt).getTime() >= last30Start &&
+        !log.cardType?.startsWith("spelling_")
+    );
     const retention = recent.length
       ? Math.round((recent.filter((log) => log.rating >= 3).length / recent.length) * 100)
       : 0;
@@ -62,6 +67,16 @@ export function StatsPage() {
       ).length;
       return { ...day, count };
     });
+    const initialAttempts = spellingAttempts.filter((attempt) => attempt.attemptType === "initial");
+    const spellingStat = (mode: "audio" | "meaning") => {
+      const items = initialAttempts.filter((attempt) => attempt.promptMode === mode);
+      const correct = items.filter((attempt) => attempt.correct).length;
+      return {
+        attempts: items.length,
+        correct,
+        rate: items.length ? Math.round((correct / items.length) * 100) : 0
+      };
+    };
     return {
       now,
       logs,
@@ -76,7 +91,14 @@ export function StatsPage() {
       phrases: activeEntries.filter((entry) => entry.kind === "phrase").length,
       sentences: activeEntries.filter((entry) => entry.kind === "sentence").length,
       difficult,
-      forecast
+      forecast,
+      spelling: {
+        audio: spellingStat("audio"),
+        meaning: spellingStat("meaning"),
+        totalAttempts: spellingAttempts.length,
+        corrections: spellingAttempts.filter((attempt) => attempt.attemptType === "correction").length,
+        retests: spellingAttempts.filter((attempt) => attempt.attemptType === "retest").length
+      }
     };
   }, [snapshot]);
 
@@ -141,6 +163,7 @@ export function StatsPage() {
           <div className="chart-legend stats-legend">
             <span><i className="legend-dot fresh" />新学</span>
             <span><i className="legend-dot review" />复习</span>
+            <span><i className="legend-dot spelling" />拼写</span>
           </div>
           <VolumeChart logs={metrics.logs} days={days} now={metrics.now} />
         </section>
@@ -166,6 +189,40 @@ export function StatsPage() {
           </div>
         </section>
       </div>
+
+      <section className="paper-panel spelling-stats-panel">
+        <div className="panel-head">
+          <div>
+            <h2 className="panel-title">拼写练习</h2>
+            <p className="panel-subtitle">首次独立拼写的正确率，不把查看答案后的纠错算作首拼成功</p>
+          </div>
+          <span className="spelling-total">{metrics.spelling.totalAttempts} 次输入记录</span>
+        </div>
+        <div className="spelling-stat-grid">
+          <div className="spelling-stat-card">
+            <span className="spelling-stat-icon"><Icon name="volume" size={18} /></span>
+            <div>
+              <span>听音拼写 · 首次正确率</span>
+              <strong>{metrics.spelling.audio.attempts ? `${metrics.spelling.audio.rate}%` : "—"}</strong>
+              <small>{metrics.spelling.audio.attempts ? `${metrics.spelling.audio.correct} / ${metrics.spelling.audio.attempts} 次一次拼对` : "完成一次听音拼写后开始统计"}</small>
+            </div>
+            <i><b style={{ width: `${metrics.spelling.audio.rate}%` }} /></i>
+          </div>
+          <div className="spelling-stat-card">
+            <span className="spelling-stat-icon meaning"><Icon name="book" size={18} /></span>
+            <div>
+              <span>看义拼写 · 首次正确率</span>
+              <strong>{metrics.spelling.meaning.attempts ? `${metrics.spelling.meaning.rate}%` : "—"}</strong>
+              <small>{metrics.spelling.meaning.attempts ? `${metrics.spelling.meaning.correct} / ${metrics.spelling.meaning.attempts} 次一次拼对` : "完成一次看义拼写后开始统计"}</small>
+            </div>
+            <i><b style={{ width: `${metrics.spelling.meaning.rate}%` }} /></i>
+          </div>
+          <div className="spelling-stat-notes">
+            <span><strong>{metrics.spelling.corrections}</strong> 次纠错完成</span>
+            <span><strong>{metrics.spelling.retests}</strong> 次隐藏重测</span>
+          </div>
+        </div>
+      </section>
 
       <div className="stats-lower-grid">
         <section className="paper-panel forecast-panel">

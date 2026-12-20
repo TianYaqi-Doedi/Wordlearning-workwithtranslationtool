@@ -1,5 +1,5 @@
 import { DefaultScheduler, type DefaultSchedulerCard } from "ts-fsrs";
-import type { FsrsSnapshot, LearningCard } from "../types";
+import type { CardType, FsrsSnapshot, LearningCard } from "../types";
 
 type Scheduler = Awaited<ReturnType<typeof DefaultScheduler>>;
 type ReviewGrade = Parameters<Scheduler["review"]>[0]["grade"];
@@ -41,16 +41,21 @@ export function createNewFsrsSnapshot(cardId: string, now = new Date()): FsrsSna
   };
 }
 
-export function newLearningCard(entryId: string, now = new Date()): LearningCard {
+export function newLearningCard(
+  entryId: string,
+  now = new Date(),
+  cardType: CardType = "recall"
+): LearningCard {
   const id = `card_${crypto.randomUUID()}`;
   const fsrs = createNewFsrsSnapshot(id, now);
   return {
     id,
     entryId,
-    cardType: "recall",
+    cardType,
     active: true,
     suspended: false,
     leech: false,
+    needsRetest: false,
     dueAt: fsrs.dueAt,
     fsrsState: fsrs.state,
     scheduleStatus: fsrs.scheduleStatus,

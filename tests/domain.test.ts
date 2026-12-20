@@ -3,6 +3,12 @@ import { classifyContent } from "../src/lib/classify";
 import { detectColumns, parseCsv, parseVocabularyCsv } from "../src/lib/csv";
 import { aiEnrichEntry, parseDictionaryMeanings } from "../src/lib/enrichment";
 import { createNewFsrsSnapshot, reviewFsrs } from "../src/lib/scheduling";
+import {
+  diffSpelling,
+  isSpellingCorrect,
+  normalizeSpelling,
+  spellingErrorSummary
+} from "../src/lib/spelling";
 import { normalizeTerm, parseMeaningText, splitSentences } from "../src/lib/text";
 import type { Entry } from "../src/types";
 
@@ -86,6 +92,38 @@ describe("FSRS scheduling", () => {
     expect(result.fsrs.reps).toBe(1);
     expect(new Date(result.fsrs.dueAt).getTime()).toBeGreaterThan(now.getTime());
     expect(result.fsrs.scheduleStatus).not.toBe("new");
+  });
+
+  it("keeps a misspelling due sooner than the corrected retest", async () => {
+    const now = new Date("2026-12-20T08:00:00.000Z");
+    const initial = createNewFsrsSnapshot("card_spell", now);
+    const missed = await reviewFsrs(initial, 1, 0.9, now);
+    const retestedAt = new Date(now.getTime() + 60_000);
+    const passed = await reviewFsrs(missed.fsrs, 3, 0.9, retestedAt);
+    expect(new Date(missed.fsrs.dueAt).getTime()).toBeLessThan(
+      new Date(passed.fsrs.dueAt).getTime()
+    );
+    expect(passed.fsrs.reps).toBe(2);
+  });
+});
+
+describe("spelling evaluation", () => {
+  it("normalizes case, surrounding whitespace, and apostrophe style", () => {
+    expect(normalizeSpelling("  DON‘T  ")).toBe("don't");
+    expect(isSpellingCorrect("  Avoid ", "avoid")).toBe(true);
+    expect(isSpellingCorrect("aviod", "avoid")).toBe(false);
+  });
+
+  it("marks a missing letter in the correction comparison", () => {
+    const diff = diffSpelling("acommodate", "accommodate");
+    expect(diff.correct.some((token) => token.status === "missing")).toBe(true);
+    expect(spellingErrorSummary(diff)).toContain("缺少");
+  });
+
+  it("marks an extra letter in the learner's input", () => {
+    const diff = diffSpelling("avoiid", "avoid");
+    expect(diff.user.some((token) => token.status === "extra")).toBe(true);
+    expect(spellingErrorSummary(diff)).toContain("多写");
   });
 });
 
