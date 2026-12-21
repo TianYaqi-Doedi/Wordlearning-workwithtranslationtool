@@ -218,7 +218,7 @@ export function SettingsPage() {
           </div>
           <div className="license-note">
             <Icon name="info" size={15} />
-            拼写只针对单词；首拼错误时先完成纠错，再隔 3 张卡隐藏答案独立重测。纠错本身不算通过。
+            拼写只考察已经在闪卡中学过的单词，导入的生词不会直接进入拼写队列。首拼错误时先完成纠错，再隔 3 张卡隐藏答案独立重测。
           </div>
         </section>
 

@@ -337,7 +337,7 @@ export function SpellingPage({
           <p>
             {finished
               ? `本轮通过 ${initialTotal} 个单词，其中一次拼对 ${firstTryPassed} 个。共完成 ${attemptCount} 次输入与纠错，用时约 ${durationMinutes} 分钟。`
-              : "可以返回今日选择其他学习模块，或者稍后再来。"}
+              : "拼写只考察已经在闪卡中学过的单词。请先完成闪卡学习，解锁后会按拼写复习计划出现。"}
           </p>
           <div className="empty-actions">
             <button className="primary-btn" type="button" onClick={() => onNavigate("today")}>返回今日</button>

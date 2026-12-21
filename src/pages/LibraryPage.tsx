@@ -1,6 +1,6 @@
 import { useLiveQuery } from "dexie-react-hooks";
 import { useEffect, useMemo, useState } from "react";
-import { db } from "../db";
+import { db, getSettings } from "../db";
 import { Icon } from "../components/Icon";
 import { useToast } from "../components/Toast";
 import { formatDate } from "../lib/id";
@@ -69,13 +69,33 @@ function hasAi(entry: Entry): boolean {
   return getOrigins(entry).includes("ai");
 }
 
+function needsAnnotation(entry: Entry): boolean {
+  if (entry.kind === "sentence") {
+    return Boolean(
+      !entry.sentence?.translation.trim() ||
+      !entry.sentence?.mainClause.trim() ||
+      !entry.sentence?.syntaxNotes.length
+    );
+  }
+  return Boolean(
+    !entry.phonetic.trim() ||
+    !entry.meanings.length ||
+    !entry.note.trim() ||
+    !entry.collocations.length ||
+    !entry.examples.length
+  );
+}
+
 export function LibraryPage({ initialEntryId }: { initialEntryId?: string }) {
+  const { showToast } = useToast();
   const entries = useLiveQuery(() => db.entries.toArray(), []) ?? [];
+  const settings = useLiveQuery(() => getSettings(), []);
   const [search, setSearch] = useState("");
   const [kind, setKind] = useState<KindFilter>("all");
   const [state, setState] = useState<StateFilter>("all");
   const [origin, setOrigin] = useState<OriginFilter>("all");
   const [selectedId, setSelectedId] = useState(initialEntryId ?? "");
+  const [aiProgress, setAiProgress] = useState<{ done: number; total: number } | null>(null);
 
   const libraryEntries = useMemo(
     () =>
@@ -135,6 +155,39 @@ export function LibraryPage({ initialEntryId }: { initialEntryId?: string }) {
     sentence: libraryEntries.filter((entry) => entry.kind === "sentence").length
   };
 
+  async function annotateAll() {
+    if (!settings?.ai.baseUrl.trim() || !settings.ai.model.trim()) {
+      showToast("请先在“设置 → AI 补全”中填写服务地址和模型。", "error");
+      return;
+    }
+    const targets = libraryEntries.filter(needsAnnotation);
+    if (!targets.length) {
+      showToast("正式词库中的词条都已有完整注释，没有需要补全的内容。", "default");
+      return;
+    }
+    const confirmed = window.confirm(
+      `将使用已配置的模型「${settings.ai.model}」依次注释 ${targets.length} 条词条，可能产生服务调用费用。已有内容不会被覆盖。确定继续吗？`
+    );
+    if (!confirmed) return;
+    setAiProgress({ done: 0, total: targets.length });
+    let changed = 0;
+    const errors: string[] = [];
+    for (let index = 0; index < targets.length; index += 1) {
+      try {
+        const result = await enrichOneEntry(targets[index].id, { useAI: true, forceAI: true });
+        if (result.changed) changed += 1;
+      } catch (caught) {
+        errors.push(caught instanceof Error ? caught.message : "AI 注释失败");
+      }
+      setAiProgress({ done: index + 1, total: targets.length });
+    }
+    setAiProgress(null);
+    showToast(
+      `AI 注释完成：处理 ${targets.length} 条，补充 ${changed} 条${errors.length ? `，${errors.length} 条失败` : "。"}`,
+      errors.length ? "default" : "success"
+    );
+  }
+
   return (
     <div className="page library-page">
       <header className="page-head compact">
@@ -145,7 +198,29 @@ export function LibraryPage({ initialEntryId }: { initialEntryId?: string }) {
             共 {counts.all} 条 · {counts.word} 个单词 · {counts.phrase} 个短语 · {counts.sentence} 个句子
           </p>
         </div>
+        {libraryEntries.length > 0 && (
+          <div className="library-global-actions">
+            <button
+              className="secondary-btn"
+              type="button"
+              onClick={() => void annotateAll()}
+              disabled={Boolean(aiProgress)}
+              title="为正式词库中缺少音标、含义、例句、翻译或句法讲解的词条批量调用已配置的 AI"
+            >
+              <Icon name="sparkles" size={16} />
+              {aiProgress ? `正在注释 ${aiProgress.done} / ${aiProgress.total}` : "AI 注释全部"}
+            </button>
+          </div>
+        )}
       </header>
+
+      {aiProgress && (
+        <div className="batch-ai-progress" role="status">
+          <span><Icon name="sparkles" size={16} /> 正在依次补全不完整的注释，请不要关闭页面</span>
+          <strong>{aiProgress.done} / {aiProgress.total}</strong>
+          <i><b style={{ width: `${(aiProgress.done / Math.max(1, aiProgress.total)) * 100}%` }} /></i>
+        </div>
+      )}
 
       {libraryEntries.length === 0 ? (
         <section className="empty-panel paper-panel">

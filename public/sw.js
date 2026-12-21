@@ -1,4 +1,4 @@
-const CACHE = "remind-me-v3";
+const CACHE = "remind-me-v4";
 const CORE = ["/", "/index.html", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {

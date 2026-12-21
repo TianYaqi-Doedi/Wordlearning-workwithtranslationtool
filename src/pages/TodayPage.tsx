@@ -100,7 +100,7 @@ export function TodayPage({ onNavigate }: { onNavigate: (page: string) => void }
       metaNew: "新练",
       metaReview: "待复习",
       target: "spelling:audio",
-      noDue: "此刻没有到期的听音拼写。可以练习看义拼写，或稍后再来。"
+      noDue: "拼写只考察已经在闪卡中学过的单词。先完成闪卡学习，拼写卡会自动解锁；已完成的拼写会按复习计划再次出现。"
     },
     {
       id: "meaning" as const,
@@ -117,7 +117,7 @@ export function TodayPage({ onNavigate }: { onNavigate: (page: string) => void }
       metaNew: "新练",
       metaReview: "待复习",
       target: "spelling:meaning",
-      noDue: "此刻没有到期的看义拼写。可以练习听音拼写，或稍后再来。"
+      noDue: "拼写只考察已经在闪卡中学过的单词。先完成闪卡学习，拼写卡会自动解锁；已完成的拼写会按复习计划再次出现。"
     }
   ];
   const selectedMode = modes.find((item) => item.id === mode) ?? modes[0];

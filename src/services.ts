@@ -227,31 +227,34 @@ async function createCardForEntry(entry: Entry, now: Date): Promise<void> {
   const existing = await db.cards.where("entryId").equals(entry.id).toArray();
   const baseType: CardType = entry.kind === "sentence" ? "comprehension" : "recall";
   const base = existing.find((card) => card.cardType === "recall" || card.cardType === "comprehension");
+  let activeBase = base;
   if (base) {
     if (base.cardType !== baseType) {
-      await db.cards.put({
+      activeBase = {
         ...base,
         cardType: baseType,
         updatedAt: now.toISOString()
-      });
+      };
+      await db.cards.put(activeBase);
     }
   } else if (entry.state !== "suspended") {
-    await db.cards.add(newLearningCard(entry.id, now, baseType));
+    activeBase = newLearningCard(entry.id, now, baseType);
+    await db.cards.add(activeBase);
   }
 
   const spellingCards = existing.filter((card) => card.cardType.startsWith("spelling_"));
-  if (entry.kind !== "word" || entry.state === "suspended") {
-    if (entry.kind !== "word") {
-      await Promise.all(
-        spellingCards
-          .filter((card) => card.active)
-          .map((card) =>
-            db.cards.put({ ...card, active: false, updatedAt: now.toISOString() })
-          )
-      );
-    }
+  const unlockedForSpelling = Boolean(activeBase && activeBase.fsrs.reps > 0);
+  if (entry.kind !== "word" || !unlockedForSpelling) {
+    await Promise.all(
+      spellingCards
+        .filter((card) => card.active)
+        .map((card) =>
+          db.cards.put({ ...card, active: false, updatedAt: now.toISOString() })
+        )
+    );
     return;
   }
+  if (entry.state === "suspended") return;
 
   const requiredTypes: CardType[] = ["spelling_audio", "spelling_meaning"];
   for (const cardType of requiredTypes) {
@@ -780,6 +783,8 @@ export async function reviewCard(
     await db.entries.put(nextEntry);
     await db.reviewLogs.add(log);
   });
+  // A word's two spelling cards are unlocked only after its first flashcard review.
+  await createCardForEntry(nextEntry, now);
   return { card: nextCard, entry: nextEntry, nextDueAt: nextCard.dueAt };
 }
 
@@ -844,9 +849,16 @@ export async function getStudyQueue(now = new Date()): Promise<LearningCard[]> {
     .filter((card) => card.scheduleStatus !== "new" && new Date(card.dueAt).getTime() <= now.getTime())
     .sort((a, b) => a.dueAt.localeCompare(b.dueAt))
     .slice(0, reviewRemaining);
+  const entryOrder = new Map(
+    (await db.entries.toArray()).map((entry) => [entry.id, entry.normalized])
+  );
   const newCards = cards
     .filter((card) => card.scheduleStatus === "new")
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .sort(
+      (a, b) =>
+        a.createdAt.localeCompare(b.createdAt) ||
+        (entryOrder.get(a.entryId) ?? "").localeCompare(entryOrder.get(b.entryId) ?? "")
+    )
     .slice(0, newRemaining);
   return [...dueReviews, ...newCards];
 }
